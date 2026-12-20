@@ -10,6 +10,7 @@ import time
 from typing import Dict, List, Optional
 import urllib.error
 import urllib.request
+import uuid
 
 from .models import AIModel, CATEGORIES, MODELS
 
@@ -86,16 +87,72 @@ def _probe_openai_text(api_key: str, model_id: str) -> Dict[str, object]:
         return {"ok": False, "status": 0, "latency_ms": ms, "error": str(exc)[:120]}
 
 
-def _probe_elevenlabs_models(api_key: str) -> Dict[str, object]:
+def _probe_elevenlabs_tts(api_key: str, model_id: str) -> Dict[str, object]:
+    voice_id = os.environ.get("ELEVENLABS_VOICE_ID", "JBFqnCBsd6RMkjVDRZzb").strip() or "JBFqnCBsd6RMkjVDRZzb"
+    body = json.dumps({
+        "text": "OK.",
+        "model_id": model_id,
+    }).encode("utf-8")
     req = urllib.request.Request(
-        "https://api.elevenlabs.io/v1/user/subscription",
-        headers={"xi-api-key": api_key, "User-Agent": "TrueCostAI-Bench/1.0"},
+        f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}",
+        data=body,
+        headers={
+            "xi-api-key": api_key,
+            "Content-Type": "application/json",
+            "Accept": "audio/mpeg",
+            "User-Agent": "TrueCostAI-Bench/1.0",
+        },
+        method="POST",
     )
     t0 = time.perf_counter()
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            audio = resp.read()
             ms = round((time.perf_counter() - t0) * 1000.0, 1)
-            return {"ok": True, "status": int(resp.status), "latency_ms": ms}
+            return {
+                "ok": len(audio) > 0,
+                "status": int(resp.status),
+                "latency_ms": ms,
+                "audio_bytes": len(audio),
+            }
+    except urllib.error.HTTPError as exc:
+        ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        return {"ok": False, "status": int(exc.code), "latency_ms": ms, "error": f"HTTP {exc.code}"}
+    except Exception as exc:
+        ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        return {"ok": False, "status": 0, "latency_ms": ms, "error": str(exc)[:120]}
+
+
+def _probe_runware_image(api_key: str, model_id: str) -> Dict[str, object]:
+    body = json.dumps([
+        {
+            "taskType": "imageInference",
+            "taskUUID": str(uuid.uuid4()),
+            "positivePrompt": "minimal geometric cube on white background",
+            "model": model_id,
+            "width": 512,
+            "height": 512,
+            "numberResults": 1,
+            "steps": 4 if model_id == "runware:100@1" else 12,
+        }
+    ]).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.runware.ai/v1",
+        data=body,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "TrueCostAI-Bench/1.0",
+        },
+        method="POST",
+    )
+    t0 = time.perf_counter()
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+            items = payload.get("data") or []
+            return {"ok": len(items) > 0, "status": int(resp.status), "latency_ms": ms}
     except urllib.error.HTTPError as exc:
         ms = round((time.perf_counter() - t0) * 1000.0, 1)
         return {"ok": False, "status": int(exc.code), "latency_ms": ms, "error": f"HTTP {exc.code}"}
@@ -118,8 +175,14 @@ def _run_live_probe(model: AIModel) -> Optional[Dict[str, object]]:
         return _probe_openai_text(api_key, "gpt-4o-mini")
     if model.slug == "gpt-4o":
         return _probe_openai_text(api_key, "gpt-4o")
-    if model.slug in ("elevenlabs-flash", "elevenlabs-multilingual"):
-        return _probe_elevenlabs_models(api_key)
+    if model.slug == "elevenlabs-flash":
+        return _probe_elevenlabs_tts(api_key, "eleven_flash_v2_5")
+    if model.slug == "elevenlabs-multilingual":
+        return _probe_elevenlabs_tts(api_key, "eleven_multilingual_v2")
+    if model.slug == "runware-flux-schnell":
+        return _probe_runware_image(api_key, "runware:100@1")
+    if model.slug == "runware-flux-dev":
+        return _probe_runware_image(api_key, "runware:101@1")
     return None
 
 
