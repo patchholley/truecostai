@@ -58,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
             dry_run=args.dry_run,
         )
         print(json.dumps(res, indent=2))
-        return 0
+        return 0 if (res.get("submitted") or res.get("dry_run")) else 1
 
     return 1
 
